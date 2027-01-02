@@ -332,6 +332,18 @@
           </svg>
         </button>
       </div>
+
+      <!-- Subtle Cloud Sync Status (click to retry/sync now) -->
+      <button
+        id="sync-status-btn"
+        type="button"
+        class="w-full flex items-center justify-center gap-1.5 text-[11px] font-semibold px-3 py-1.5 rounded-full border cursor-pointer hover:opacity-85 transition-opacity"
+        style="background-color: var(--card); border-color: var(--border); color: var(--muted);"
+        title="Click to sync with Supabase now"
+      >
+        <span id="sync-status-dot" class="w-2 h-2 rounded-full" style="background-color: #C9A5A7;"></span>
+        <span id="sync-status-text">Checking sync...</span>
+      </button>
     </div>
   </aside>
 
@@ -748,10 +760,18 @@
     const SYNC_ROW_ID = 'main';
     let isApplyingRemote = false;
 
+    function setSyncStatus(label, color) {
+      const textEl = document.getElementById('sync-status-text');
+      const dotEl = document.getElementById('sync-status-dot');
+      if (textEl) textEl.textContent = label;
+      if (dotEl) dotEl.style.backgroundColor = color;
+    }
+
     async function pushToSupabase() {
       if (!sb || isApplyingRemote) return;
+      setSyncStatus('Syncing...', '#D98E54');
       try {
-        await sb
+        const { error } = await sb
           .from('type_a_sync')
           .upsert({
             id: SYNC_ROW_ID,
@@ -760,21 +780,40 @@
             active_year_filter: String(activeYearFilter),
             updated_at: new Date().toISOString(),
           });
-      } catch (e) {}
+        if (error) {
+          console.error('Supabase push error:', error);
+          setSyncStatus('Sync error', '#B55E5E');
+          showToast(`Sync failed: ${error.message}`);
+          return;
+        }
+        setSyncStatus('Synced', '#5FA088');
+      } catch (e) {
+        console.error('Supabase push exception:', e);
+        setSyncStatus('Sync offline', '#B55E5E');
+      }
     }
 
-    async function pullFromSupabase() {
-      if (!sb) return;
+    async function pullFromSupabase(manual = false) {
+      if (!sb) {
+        setSyncStatus('Sync unavailable', '#C9A5A7');
+        return;
+      }
+      setSyncStatus('Checking sync...', '#D98E54');
       try {
         const { data, error } = await sb
           .from('type_a_sync')
           .select('*')
           .eq('id', SYNC_ROW_ID)
-          .single();
+          .maybeSingle();
 
-        if (error || !data) return;
+        if (error) {
+          console.error('Supabase pull error:', error);
+          setSyncStatus('Sync error', '#B55E5E');
+          if (manual) showToast(`Sync error: ${error.message}`);
+          return;
+        }
 
-        if (data.data && Object.keys(data.data).length > 0) {
+        if (data && data.data && Object.keys(data.data).length > 0) {
           isApplyingRemote = true;
           state = data.data;
           if (Array.isArray(data.years) && data.years.length > 0) years = data.years;
@@ -787,11 +826,18 @@
           renderYearDropdown();
           renderAll();
           isApplyingRemote = false;
+          setSyncStatus('Synced', '#5FA088');
+          if (manual) showToast('Synced from cloud');
         } else {
-          pushToSupabase();
+          // Empty table on first run: upload current local lists
+          await pushToSupabase();
+          if (manual) showToast('Uploaded local list to cloud');
         }
       } catch (e) {
+        console.error('Supabase pull exception:', e);
         isApplyingRemote = false;
+        setSyncStatus('Sync offline', '#B55E5E');
+        if (manual) showToast('Could not reach Supabase');
       }
     }
 
@@ -2082,7 +2128,7 @@
     document.getElementById('clear-completed-btn').addEventListener('click', clearCompleted);
     document.getElementById('theme-toggle-btn').addEventListener('click', toggleTheme);
     document.getElementById('theme-toggle-mobile').addEventListener('click', toggleTheme);
-
+    document.getElementById('sync-status-btn').addEventListener('click', () => pullFromSupabase(true));
     document.getElementById('modal-close-btn').addEventListener('click', closeImageModal);
     document.getElementById('modal-cancel-btn').addEventListener('click', closeImageModal);
     document.getElementById('image-modal').addEventListener('click', e => {
